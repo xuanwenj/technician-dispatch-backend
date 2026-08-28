@@ -1,18 +1,16 @@
 const express = require("express");
 const Technician = require("../models/Technician");
 const Booking = require("../models/Booking");
+const Schedule = require("../models/Schedule");
 
 const router = express.Router();
 
-// 9 AM - 5 PM, 1-hour slots, treated as UTC so behavior is independent of server timezone.
-const SLOT_HOURS = [9, 10, 11, 12, 13, 14, 15, 16];
-const SLOT_DURATION_MS = 60 * 60 * 1000;
-
-function formatSlotLabel(hour) {
-  const period = hour < 12 ? "AM" : "PM";
-  const displayHour = hour % 12 === 0 ? 12 : hour % 12;
-  return `${displayHour}:00 ${period}`;
-}
+const SLOTS = Schedule.SLOTS;
+const SLOT_HOURS = {
+  "09:00-11:00": [9, 11],
+  "12:00-14:00": [12, 14],
+  "15:00-17:00": [15, 17],
+};
 
 function parseDate(dateStr) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || "")) return null;
@@ -20,17 +18,12 @@ function parseDate(dateStr) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function slotStart(date, hour) {
-  const start = new Date(date);
-  start.setUTCHours(hour, 0, 0, 0);
-  return start;
-}
+function resolveSlotLabel(timeSlotStr) {
+  if (!timeSlotStr) return null;
+  const trimmed = String(timeSlotStr).trim();
+  if (SLOTS.includes(trimmed)) return trimmed;
 
-function parseTimeSlot(dateStr, timeSlotStr) {
-  const date = parseDate(dateStr);
-  if (!date || !timeSlotStr) return null;
-
-  const match = String(timeSlotStr).match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  const match = trimmed.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
   if (!match) return null;
 
   let hour = parseInt(match[1], 10);
@@ -38,8 +31,17 @@ function parseTimeSlot(dateStr, timeSlotStr) {
   if (period === "PM" && hour !== 12) hour += 12;
   if (period === "AM" && hour === 12) hour = 0;
 
-  const start = slotStart(date, hour);
-  const end = new Date(start.getTime() + SLOT_DURATION_MS);
+  if (hour < 12) return "09:00-11:00";
+  if (hour < 15) return "12:00-14:00";
+  return "15:00-17:00";
+}
+
+function slotDateRange(dayStart, slotLabel) {
+  const [startHour, endHour] = SLOT_HOURS[slotLabel];
+  const start = new Date(dayStart);
+  start.setUTCHours(startHour, 0, 0, 0);
+  const end = new Date(dayStart);
+  end.setUTCHours(endHour, 0, 0, 0);
   return { start, end };
 }
 
@@ -57,24 +59,14 @@ async function handleCheckAvailability(args, res) {
       .status(400)
       .json({ success: false, message: "Invalid or missing date. Expected YYYY-MM-DD." });
   }
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
 
-  const technicianCount = await Technician.countDocuments();
+  const counts = await Schedule.aggregate([
+    { $match: { date: dayStart, status: "available" } },
+    { $group: { _id: "$slot", count: { $sum: 1 } } },
+  ]);
+  const countBySlot = Object.fromEntries(counts.map((c) => [c._id, c.count]));
 
-  const bookings = await Booking.find({
-    "requested_time_slot.start": { $gte: dayStart, $lt: dayEnd },
-    status: { $ne: "cancelled" },
-  });
-
-  const bookedCounts = {};
-  for (const booking of bookings) {
-    const hour = booking.requested_time_slot.start.getUTCHours();
-    bookedCounts[hour] = (bookedCounts[hour] || 0) + 1;
-  }
-
-  const availableSlots = SLOT_HOURS.filter(
-    (hour) => (bookedCounts[hour] || 0) < technicianCount
-  ).map(formatSlotLabel);
+  const availableSlots = SLOTS.filter((slot) => (countBySlot[slot] || 0) > 0);
 
   return res.json({
     success: true,
@@ -86,32 +78,46 @@ async function handleCheckAvailability(args, res) {
 async function handleBookAppointment(args, res) {
   const { date, timeSlot, customerName, customerPhone, customerSuburb } = args;
 
-  if (!date || !timeSlot || !customerName) {
+  if (!date || !timeSlot || !customerName || !customerSuburb) {
     return res.status(400).json({
       success: false,
-      message: "Missing required fields: date, timeSlot, and customerName are required.",
+      message:
+        "Missing required fields: date, timeSlot, customerName, and customerSuburb are required.",
     });
   }
 
-  const parsed = parseTimeSlot(date, timeSlot);
-  if (!parsed) {
+  const dayStart = parseDate(date);
+  const slotLabel = resolveSlotLabel(timeSlot);
+  if (!dayStart || !slotLabel) {
     return res
       .status(400)
       .json({ success: false, message: "Could not understand the requested date or time slot." });
   }
 
-  const technicianCount = await Technician.countDocuments();
-  const existingCount = await Booking.countDocuments({
-    "requested_time_slot.start": parsed.start,
-    status: { $ne: "cancelled" },
-  });
+  const candidates = await Schedule.find({
+    date: dayStart,
+    slot: slotLabel,
+    status: "available",
+  }).populate("technician");
 
-  if (existingCount >= technicianCount) {
+  const suburb = customerSuburb.trim().toLowerCase();
+  const matches = candidates.filter(
+    (schedule) =>
+      schedule.technician &&
+      schedule.technician.suburbs.some((s) => s.toLowerCase() === suburb)
+  );
+
+  if (matches.length === 0) {
     return res.status(409).json({
       success: false,
-      message: "That time slot is no longer available. Please choose another.",
+      message: `No technician available in ${customerSuburb} for that time slot. Please choose another.`,
     });
   }
+
+  matches.sort((a, b) => a.technician.current_load - b.technician.current_load);
+  const chosen = matches[0];
+
+  const { start, end } = slotDateRange(dayStart, slotLabel);
 
   const booking = await Booking.create({
     customer: {
@@ -119,16 +125,24 @@ async function handleBookAppointment(args, res) {
       phone: customerPhone,
       suburb: customerSuburb,
     },
-    requested_time_slot: { start: parsed.start, end: parsed.end },
-    status: "pending",
+    technician: chosen.technician._id,
+    requested_time_slot: { start, end },
+    status: "assigned",
   });
+
+  chosen.status = "booked";
+  chosen.booking = booking._id;
+  await chosen.save();
+
+  await Technician.findByIdAndUpdate(chosen.technician._id, { $inc: { current_load: 1 } });
 
   return res.json({
     success: true,
     booking_id: booking._id,
+    technician_name: chosen.technician.name,
     date,
-    timeSlot,
-    message: `Booking confirmed for ${customerName} on ${date} at ${timeSlot}.`,
+    timeSlot: slotLabel,
+    message: `Booking confirmed for ${customerName} on ${date} at ${slotLabel} with ${chosen.technician.name}.`,
   });
 }
 

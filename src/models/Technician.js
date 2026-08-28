@@ -10,8 +10,9 @@ const technicianSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
-    address: {
-      type: String,
+    suburbs: {
+      type: [String],
+      default: [],
     },
     lat: {
       type: Number,
