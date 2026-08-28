@@ -5,6 +5,7 @@ const cors = require("cors");
 const connectDB = require("./config/db");
 const technicianRoutes = require("./routes/technicianRoutes");
 const bookingRoutes = require("./routes/bookingRoutes");
+const retellRoutes = require("./routes/retellRoutes");
 
 const app = express();
 
@@ -17,6 +18,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/technicians", technicianRoutes);
 app.use("/api/bookings", bookingRoutes);
+app.use("/api/retell", retellRoutes);
 
 const PORT = process.env.PORT || 5000;
 
