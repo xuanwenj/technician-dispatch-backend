@@ -33,10 +33,27 @@ const bookingSchema = new mongoose.Schema(
         type: Date,
       },
     },
+    // Redundant with requested_time_slot, but keeps dispatch/reassignment
+    // queries a direct match against Schedule (date + slot) instead of
+    // reverse-parsing hours back out of a Date range.
+    date: {
+      type: Date,
+    },
+    slot: {
+      type: String,
+    },
     status: {
       type: String,
-      enum: ["pending", "assigned", "in_progress", "completed", "cancelled"],
+      enum: ["pending", "confirmed", "declined", "reassigned", "completed", "cancelled"],
       default: "pending",
+    },
+    response_token: {
+      type: String,
+    },
+    declined_by: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: "Technician",
+      default: [],
     },
   },
   { timestamps: true }

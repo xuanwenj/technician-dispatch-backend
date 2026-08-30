@@ -1,7 +1,9 @@
+const crypto = require("crypto");
 const express = require("express");
 const Technician = require("../models/Technician");
 const Booking = require("../models/Booking");
 const Schedule = require("../models/Schedule");
+const { sendAssignmentEmail } = require("../services/email");
 
 const router = express.Router();
 
@@ -127,7 +129,10 @@ async function handleBookAppointment(args, res) {
     },
     technician: chosen.technician._id,
     requested_time_slot: { start, end },
-    status: "assigned",
+    date: dayStart,
+    slot: slotLabel,
+    status: "pending",
+    response_token: crypto.randomBytes(24).toString("hex"),
   });
 
   chosen.status = "booked";
@@ -135,6 +140,8 @@ async function handleBookAppointment(args, res) {
   await chosen.save();
 
   await Technician.findByIdAndUpdate(chosen.technician._id, { $inc: { current_load: 1 } });
+
+  await sendAssignmentEmail(chosen.technician, booking);
 
   return res.json({
     success: true,

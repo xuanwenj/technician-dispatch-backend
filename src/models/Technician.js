@@ -6,6 +6,9 @@ const technicianSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    email: {
+      type: String,
+    },
     skills: {
       type: [String],
       default: [],
