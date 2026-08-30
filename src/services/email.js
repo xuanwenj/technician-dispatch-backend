@@ -3,9 +3,17 @@ const { Resend } = require("resend");
 const resend = new Resend(process.env.RESEND_API_KEY);
 const FROM_EMAIL = process.env.EMAIL_FROM || "onboarding@resend.dev";
 
+// Railway sets RAILWAY_PUBLIC_DOMAIN automatically; APP_BASE_URL is only
+// needed to override that (e.g. for local dev pointed at the deployed API).
+const BASE_URL =
+  process.env.APP_BASE_URL ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null);
+
 function respondUrl(booking, action) {
-  const base = process.env.APP_BASE_URL;
-  return `${base}/api/bookings/${booking._id}/respond?token=${booking.response_token}&action=${action}`;
+  if (!BASE_URL) {
+    throw new Error("Cannot build dispatch email links: no APP_BASE_URL or RAILWAY_PUBLIC_DOMAIN set.");
+  }
+  return `${BASE_URL}/api/bookings/${booking._id}/respond?token=${booking.response_token}&action=${action}`;
 }
 
 async function sendAssignmentEmail(technician, booking) {
